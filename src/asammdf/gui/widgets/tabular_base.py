@@ -1399,15 +1399,8 @@ class TabularBase(Ui_TabularDisplay, QtWidgets.QWidget):
         self.tree.pgdf.df_unfiltered.rename(columns=original_names, inplace=True)
 
     def add_new_channels(self, signals, mime_data=None):
-        if len(self.tree.pgdf.df_unfiltered) != len(self.tree.pgdf.df):
-            filtered = True
-        else:
-            filtered = False
+        filtered = bool(self.query.toPlainText())
 
-        index = pd.Series(np.arange(len(signals), dtype="u8"), index=signals.index)
-        signals["Index"] = index
-
-        signals.index = index
         dropped = {}
 
         ranges = dict(zip(self.tree.pgdf.df_unfiltered.columns, self.ranges.values(), strict=False))
@@ -1460,7 +1453,7 @@ class TabularBase(Ui_TabularDisplay, QtWidgets.QWidget):
 
             ranges[name_] = []
 
-        signals = signals.drop(columns=["Index", *list(dropped)])
+        signals = signals.drop(columns=list(dropped))
         for name, s in dropped.items():
             signals[name] = s
 
@@ -1471,7 +1464,25 @@ class TabularBase(Ui_TabularDisplay, QtWidgets.QWidget):
         ]
         signals = signals[names]
 
-        df = pd.concat([self.tree.pgdf.df_unfiltered, signals], axis=1)
+        # Join on sample times, not the integer row IDs used by the view.
+        storage = self.tree.pgdf
+        existing = storage.df_unfiltered
+        time_column = existing.columns.get_loc("timestamps")
+        existing = existing.set_index(self._original_ts_series.reindex(existing.index)).drop(columns="timestamps")
+        df = pd.concat([existing, signals], axis=1, sort=True)
+
+        timestamps = pd.Series(df.index.to_numpy(), index=np.arange(len(df), dtype="u8"), name="timestamps")
+        df.index = timestamps.index
+        self._original_timestamps = self._original_ts_series = timestamps
+        if self.time_as_date.isChecked():
+            df.insert(time_column, "timestamps", self.start + pd.to_timedelta(timestamps, unit="s"))
+        else:
+            df.insert(time_column, "timestamps", timestamps)
+
+        if storage.sorted_index_level is not None:
+            df = df.sort_index(ascending=storage.sort_state == "Asc")
+        elif storage.sorted_column_name is not None and storage.sort_state != "None":
+            df = df.sort_values(storage.sorted_column_name, ascending=storage.sort_state == "Asc", kind="mergesort")
 
         self.tree.pgdf.df_unfiltered = self.tree.pgdf.df = df
         self.ranges = ranges
